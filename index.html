@@ -71,6 +71,16 @@
   .pair { display: flex; gap: 10px; margin-top: 12px; }
   .pair > button { flex: 1; }
   .offscreen { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+  #cal-names { margin: 0 0 12px; }
+  #cal-names:empty, #cal-list:empty { display: none; }
+  #cal-names label { margin-top: 10px; }
+  #cal-year-box { margin: 0 0 12px; }
+  #cal-year-box button { margin-top: 10px; }
+  #cal-list { max-height: 280px; overflow-y: auto; margin: 0 0 12px; padding: 4px 14px; background: var(--panel);
+              border: 1px solid var(--line); border-radius: 14px; }
+  .when { font-size: 15px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+  .when:last-child { border-bottom: 0; }
+  .when-day { display: block; font-size: 13px; color: var(--dim); }
 </style>
 </head>
 <body>
@@ -141,7 +151,16 @@
       <p class="note">Pick one or more calendar files: .ics, .csv, .md or .txt. They are read on this phone and never uploaded anywhere.</p>
       <button id="cal-pick" type="button" class="plain">Choose files</button>
       <input id="cal-file" type="file" multiple accept=".ics,.csv,.md,.txt" class="offscreen">
+      <div id="cal-names"></div>
+      <div id="cal-year-box" class="hide">
+        <label for="cal-year">Which school year does it start in?</label>
+        <input id="cal-year" type="text" inputmode="numeric" maxlength="4" autocomplete="off" placeholder="2026">
+        <div id="cal-year-err" class="err"></div>
+        <p class="note">The file has no year in it. For 2026-2027, type 2026.</p>
+        <button id="cal-year-ok" type="button" class="plain">Use this year</button>
+      </div>
       <div id="cal-info" class="note"></div>
+      <div id="cal-list"></div>
       <div id="cal-how-box" class="hide">
         <label>What about what the TV already has?</label>
         <div id="cal-how" class="chips later">
@@ -269,7 +288,10 @@ function parseSetup(hash) {
 // ---- the message of the day and the calendar (hearth: docs/MOTD-AND-CALENDAR.md) ----
 // Plain function declarations, so send/test.html can reach them. Reading a file is done elsewhere;
 // everything here works on text that is already in the page.
-const MAX_MOTD = 120, MAX_EVENTS = 10, MAX_CALENDAR = 50, MAX_EVENT_TITLE = 60, WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+const MAX_MOTD = 120, MAX_EVENTS = 10, MAX_CALENDAR = 50, MAX_EVENT_TITLE = 60, MAX_CAL_NAME = 40, WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** The name a calendar's events carry: cleaned like a message, at most 40 characters. "" when there is none. */
+function cleanCalName(s) { return [...cleanText(s || "")].slice(0, MAX_CAL_NAME).join(""); }
 
 /** When a message of the day runs out: midnight tonight (this phone's time), a week on, or 0 for "until cleared". */
 function motdUntil(choice, now) {
@@ -303,9 +325,17 @@ function buildCalendar(from, events, merge) {
  */
 function nextEvents(list, now, max = MAX_EVENTS) {
   const seen = new Set();
+  // an all-day event stays current until its day ends (e); a timed one until its own time (t)
+  const endOf = e => (e.e !== undefined ? e.e : e.t);
   return list
-    .filter(e => e.t >= now)
-    .map(e => ({ t: e.t, title: [...cleanText(e.title)].slice(0, MAX_EVENT_TITLE).join("") || "Untitled event" }))
+    .filter(e => endOf(e) >= now)
+    .map(e => {
+      const out = { t: e.t, title: [...cleanText(e.title)].slice(0, MAX_EVENT_TITLE).join("") || "Untitled event" };
+      if (e.d) { out.d = true; out.e = e.e; }
+      const n = cleanCalName(e.n);
+      if (n) out.n = n;
+      return out;
+    })
     .sort((a, b) => a.t - b.t)
     .filter(e => {
       const k = e.t + "\n" + e.title;
@@ -339,23 +369,29 @@ function parseIcs(text) {
     else lines.push(raw);
   });
   const events = [];
-  let unreadable = 0, ev = null;
+  let unreadable = 0, ev = null, title = "";
   lines.forEach(line => {
     const colon = line.indexOf(":");
     if (colon < 0) return;
     const name = line.slice(0, colon).split(";")[0].toUpperCase();
     const value = line.slice(colon + 1);
-    if (name === "BEGIN" && value.trim().toUpperCase() === "VEVENT") { ev = { start: null, title: "" }; return; }
-    if (!ev) return;
+    if (name === "BEGIN" && value.trim().toUpperCase() === "VEVENT") { ev = { start: null, end: null, allDay: false, title: "" }; return; }
+    if (!ev) { if (name === "X-WR-CALNAME") title = value.trim(); return; }
     if (name === "END" && value.trim().toUpperCase() === "VEVENT") {
       const t = icsTime(ev.start || "");
-      if (t === null) unreadable++; else events.push({ t, title: ev.title });
+      if (t === null) unreadable++;
+      else if (ev.allDay) {
+        // DTEND for a date is the day after the last one, so it is exactly when the run stops being current
+        const endAt = ev.end && /^\d{8}$/.test(ev.end.trim()) ? icsTime(ev.end) : null;
+        events.push({ t, title: ev.title, d: true, e: endAt !== null && endAt > t ? endAt : nextMidnight(t) });
+      } else events.push({ t, title: ev.title });
       ev = null;
-    } else if (name === "DTSTART") ev.start = value;
+    } else if (name === "DTSTART") { ev.start = value; ev.allDay = /^\d{8}$/.test(value.trim()); }
+    else if (name === "DTEND") ev.end = value;
     else if (name === "SUMMARY") ev.title = value.replace(/\\(.)/g, (m, c) => (c === "n" || c === "N") ? " " : c);
   });
   if (ev) unreadable++;   // a VEVENT that never ends
-  return { events, unreadable };
+  return { events, unreadable, title };
 }
 
 /** CSV rows: a quoted field may hold commas and line breaks, and two quotes in a row are one quote. */
@@ -378,9 +414,41 @@ function csvRows(text) {
   return rows.filter(r => r.some(f => f.trim() !== ""));
 }
 
-/** One CSV date and optional time: 2026-12-01 or 12/1/2026 (a first number over 12 is a day), 7:30 PM or 19:30. */
-function csvWhen(dateText, timeText) {
+const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+// "Aug 31", "Nov 23-27", "Feb 22 - 26", "Dec 21 - Jan 1": month names in full or short, any capitals.
+// Groups: 1 first month, 2 first day, 3 second month (only when it differs), 4 last day.
+const MON = "(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)";
+const MONTH_DAY_RE = new RegExp("^(" + MON + ")\\.?\\s*(\\d{1,2})(?:\\s*[-–]\\s*(?:(" + MON + ")\\.?\\s*)?(\\d{1,2}))?$", "i");
+
+function monthIndex(name) { return MONTHS.indexOf(name.slice(0, 3).toLowerCase()); }
+
+/** August to December fall in the school year's first year, January to July in its second. */
+function yearForMonth(mo, schoolStart) { return mo >= 7 ? schoolStart : schoolStart + 1; }
+
+/** The moment a day ends: the next local midnight. */
+function nextMidnight(t) { const s = new Date(t); return new Date(s.getFullYear(), s.getMonth(), s.getDate() + 1).getTime(); }
+
+/**
+ * One CSV date and optional time. {t} for a timed date. {t, d: true, e} for an all-day date or run of days,
+ * e being when it stops being current; the time, if any, is not used for those. {needsYear: true} for a date
+ * with no year when the file names none. null for anything this page does not understand. schoolStart is
+ * the school year's first year, or null.
+ */
+function csvWhen(dateText, timeText, schoolStart) {
   const d = dateText.trim();
+  const md = MONTH_DAY_RE.exec(d);
+  if (md) {
+    const m1 = monthIndex(md[1]), d1 = +md[2];
+    const m2 = md[3] ? monthIndex(md[3]) : m1, d2 = md[4] ? +md[4] : d1;
+    if (m1 < 0 || m2 < 0) return null;
+    if (schoolStart === null) return { needsYear: true };
+    const start = makeTime(yearForMonth(m1, schoolStart), m1, d1, 0, 0, false);
+    let end = makeTime(yearForMonth(m2, schoolStart), m2, d2, 0, 0, false);
+    if (start === null || end === null) return null;
+    if (end < start) end = makeTime(yearForMonth(m2, schoolStart) + 1, m2, d2, 0, 0, false);   // "Dec 21 - Jan 1" runs over the year end
+    if (end === null) return null;
+    return { t: start, d: true, e: nextMidnight(end) };
+  }
   let y, mo, day, m;
   if ((m = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(d))) { y = +m[1]; mo = +m[2] - 1; day = +m[3]; }
   else if ((m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(d))) {
@@ -399,51 +467,112 @@ function csvWhen(dateText, timeText) {
       h = h % 12 + (tm[3].toUpperCase() === "PM" ? 12 : 0);
     }
   }
-  return makeTime(y, mo, day, h, mi, false);
+  const t = makeTime(y, mo, day, h, mi, false);
+  return t === null ? null : { t };
 }
 
-/** .csv: the header names the columns (Google Calendar's names or plain ones), in any order. */
-function parseCsv(text) {
+/**
+ * The school year a file names: the first year of a "2026-2027" if there is one, else a single year. Where
+ * several are named, the one named most often wins and a tie goes to the one nearest the header, because a
+ * template's own title can carry an old year. null when the file names no year at all.
+ */
+function schoolYearIn(rows, header) {
+  const pick = re => {
+    const found = new Map();
+    rows.forEach((r, i) => r.forEach(cell => {
+      const rx = new RegExp(re.source, "g");
+      let m;
+      while ((m = rx.exec(cell)) !== null) {
+        const y = +m[1], f = found.get(y) || { n: 0, near: Infinity };
+        f.n++;
+        f.near = Math.min(f.near, Math.abs(i - header));
+        found.set(y, f);
+      }
+    }));
+    let best = null;
+    // Most often wins. On a tie the later year wins, because a spreadsheet template carries its
+    // own stale title (this very file still says "2020-2021" from the template it was made from),
+    // and a leftover is always older than the real one. Nearest the header only breaks a dead heat.
+    found.forEach((f, y) => {
+      if (!best) { best = { y, f }; return; }
+      const better = f.n > best.f.n ||
+        (f.n === best.f.n && (y > best.y || (y === best.y && f.near < best.f.near)));
+      if (better) best = { y, f };
+    });
+    return best ? best.y : null;
+  };
+  const span = pick(/(?:^|\D)((?:19|20)\d{2})\s*[-–]\s*(?:19|20)\d{2}(?!\d)/);
+  return span !== null ? span : pick(/(?:^|\D)((?:19|20)\d{2})(?!\d)/);
+}
+
+/**
+ * The spreadsheet's own title, where it has one: the cell above the header (or in its row) that says
+ * "calendar", nearest the header first. The template's "Calendar Title" label does not count. "" if none.
+ */
+function csvTitle(rows, header) {
+  let best = "", bestNear = Infinity;
+  rows.slice(0, header + 1).forEach((r, i) => r.forEach(cell => {
+    const t = cell.trim();
+    if (t.length > 8 && /calendar/i.test(t) && !/^calendar title$/i.test(t) && header - i < bestNear) { best = t; bestNear = header - i; }
+  }));
+  return best;
+}
+
+/**
+ * .csv: the header is the first row that has both a date column and a title column, wherever it sits in the
+ * file; rows above it are ignored. Columns are named by Google Calendar's names or plain ones, in any order.
+ * yearHint is the school year's first year, used only when the file names no year of its own.
+ */
+function parseCsv(text, yearHint) {
   const rows = csvRows(text.replace(/^﻿/, ""));
   if (rows.length === 0) return { events: [], unreadable: 0, error: "This file is empty." };
-  const head = rows[0].map(h => h.trim().toLowerCase());
-  const col = names => { for (const n of names) { const i = head.indexOf(n); if (i >= 0) return i; } return -1; };
-  const cTitle = col(["subject", "title", "event"]);
-  const cDate = col(["start date", "date"]);
-  const cTime = col(["start time", "time"]);
-  if (cTitle < 0 || cDate < 0) {
+  const colIn = (head, names) => { for (const n of names) { const i = head.indexOf(n); if (i >= 0) return i; } return -1; };
+  let header = -1, cDate = -1, cTitle = -1, cTime = -1;
+  for (let i = 0; i < rows.length && header < 0; i++) {
+    const head = rows[i].map(h => h.trim().toLowerCase());
+    const d = colIn(head, ["start date", "date"]), t = colIn(head, ["subject", "title", "event"]);
+    if (d >= 0 && t >= 0) { header = i; cDate = d; cTitle = t; cTime = colIn(head, ["start time", "time"]); }
+  }
+  if (header < 0) {
     return { events: [], unreadable: 0, error: "This file needs a title column (Subject, Title or Event) and a date column (Start Date or Date)." };
   }
+  const found = schoolYearIn(rows, header);
+  const schoolStart = found !== null ? found : (yearHint || null);
   const events = [];
-  let unreadable = 0;
-  rows.slice(1).forEach(r => {
-    const t = csvWhen(r[cDate] || "", cTime >= 0 ? (r[cTime] || "") : "");
-    if (t === null) unreadable++;
-    else events.push({ t, title: (r[cTitle] || "").trim() });
+  let unreadable = 0, needsYear = false;
+  rows.slice(header + 1).forEach(r => {
+    const dateText = (r[cDate] || "").trim();
+    if (dateText === "") return;   // a row with no date is not an event: a key, a note, a gap
+    const w = csvWhen(dateText, cTime >= 0 ? (r[cTime] || "") : "", schoolStart);
+    if (w === null) unreadable++;
+    else if (w.needsYear) needsYear = true;
+    else events.push({ ...w, title: (r[cTitle] || "").trim() });
   });
-  return { events, unreadable };
+  return { events, unreadable, needsYear, title: csvTitle(rows, header) };
 }
 
 /** .md / .txt: one event a line, "YYYY-MM-DD HH:MM Title" or "YYYY-MM-DD Title"; blanks, # headings and bullets are skipped. */
 function parseMarkdown(text) {
   const events = [];
-  let unreadable = 0;
+  let unreadable = 0, title = "";
   text.replace(/^﻿/, "").split(/\r?\n/).forEach(raw => {
     const line = raw.trim();
-    if (!line || line.startsWith("#")) return;
+    if (line.startsWith("#")) { if (!title) title = line.replace(/^#+\s*/, ""); return; }   // the first heading is its title
+    if (!line) return;
     const m = /^(\d{4})-(\d{2})-(\d{2})(?:\s+(\d{1,2}):(\d{2}))?\s+(.+)$/.exec(line.replace(/^[-*]\s+/, ""));
     const t = m ? makeTime(+m[1], +m[2] - 1, +m[3], +(m[4] || 0), +(m[5] || 0), false) : null;
     if (t === null) unreadable++;
+    else if (!m[4]) events.push({ t, title: m[6].trim(), d: true, e: nextMidnight(t) });   // a day with no time: all day
     else events.push({ t, title: m[6].trim() });
   });
-  return { events, unreadable };
+  return { events, unreadable, title };
 }
 
 /** Picks the reader by the file name's ending. null for a file this page does not read. */
-function parseCalendarFile(name, text) {
+function parseCalendarFile(name, text, yearHint) {
   const ext = (name.split(".").pop() || "").toLowerCase();
   if (ext === "ics") return parseIcs(text);
-  if (ext === "csv") return parseCsv(text);
+  if (ext === "csv") return parseCsv(text, yearHint);
   if (ext === "md" || ext === "txt") return parseMarkdown(text);
   return null;
 }
@@ -463,7 +592,7 @@ function combineCalendar(files, now) {
     else {
       found += f.parsed.events.length;
       unreadable += f.parsed.unreadable;
-      all = all.concat(f.parsed.events);
+      all = all.concat(f.parsed.events.map(e => ({ ...e, n: f.calName || "" })));   // each event carries the name of its calendar
     }
   });
   return { found, unreadable, problems, events: nextEvents(all, now, MAX_CALENDAR) };
@@ -475,7 +604,7 @@ function combineCalendar(files, now) {
   const $ = id => document.getElementById(id);
   const KEY = "tvmessage.v1";
   // names: everyone who has sent from this phone, newest first; name: whoever is sending now
-  let me = { names: [], name: "", phrase: "", relay: RELAY_DEFAULT };
+  let me = { names: [], name: "", phrase: "", relay: RELAY_DEFAULT, calNames: {} };
   let topic = "", key = null, sending = false, clearStatus = 0;
 
   const load = () => { try { return JSON.parse(localStorage.getItem(KEY)) || null; } catch (e) { return null; } };
@@ -706,20 +835,81 @@ function combineCalendar(files, now) {
   /** "1 event", "3 events": the word after the number, with an s unless it is one. */
   function plural(n, word) { return n + " " + word + (n === 1 ? "" : "s"); }
 
-  $("cal-pick").addEventListener("click", () => $("cal-file").click());
-  $("cal-file").addEventListener("change", async () => {
-    const picked = [...$("cal-file").files];
-    $("cal-file").value = "";   // so picking the same files again is still a change
-    calEvents = null;
-    countCal();
-    if (picked.length === 0) { $("cal-info").textContent = ""; $("cal-how-box").classList.add("hide"); return; }
-    $("cal-info").textContent = "Reading…";
-    const files = [];
-    for (const file of picked) {
-      let parsed = null;
-      try { parsed = parseCalendarFile(file.name, await readFile(file)); }
-      catch (e) { parsed = { error: "could not be read." }; }
-      files.push({ name: file.name, parsed });
+  // the picked files as they were read (text, and the title they carry), and the year typed in for a file that names none
+  let calFiles = [], calYear = null;
+
+  /** An event's day as a person reads it: "Saturday 5 December 2026, 7:30 pm", or the first and last day of a run. */
+  function whenWords(ev) {
+    const day = dt => dt.toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
+    const start = new Date(ev.t);
+    if (ev.d) {
+      const last = new Date(ev.e - 1);   // the last moment of the last day
+      return last.toDateString() === start.toDateString() ? day(start) : day(start) + " – " + day(last);
+    }
+    return day(start) + ", " + start.toLocaleTimeString("en-GB", { hour: "numeric", minute: "2-digit", hour12: true });
+  }
+
+  /** The events as they will be sent, each with its day worked out, so a wrong year is seen before sending. */
+  function showCalList(events) {
+    const box = $("cal-list");
+    box.innerHTML = "";
+    events.forEach(ev => {
+      const row = document.createElement("div");
+      row.className = "when";
+      const day = document.createElement("span");
+      day.className = "when-day";
+      day.textContent = whenWords(ev);
+      const title = document.createElement("span");
+      title.textContent = ev.title;
+      row.appendChild(day);
+      row.appendChild(title);
+      box.appendChild(row);
+    });
+  }
+
+  /** One name box per picked file, filled from what was remembered for that file, else its own title. */
+  function renderCalNames() {
+    const box = $("cal-names");
+    box.innerHTML = "";
+    calFiles.forEach((f, i) => {
+      const label = document.createElement("label");
+      label.htmlFor = "calname-" + i;
+      label.textContent = "Calendar name" + (calFiles.length > 1 ? " (" + f.name + ")" : "");
+      const input = document.createElement("input");
+      input.type = "text";
+      input.id = "calname-" + i;
+      input.maxLength = MAX_CAL_NAME;
+      input.autocomplete = "off";
+      input.enterKeyHint = "done";
+      input.value = (me.calNames && me.calNames[f.name]) || f.title;
+      input.addEventListener("input", applyCalendar);
+      f.box = input;
+      box.appendChild(label);
+      box.appendChild(input);
+    });
+  }
+
+  /** Works the picked files out again: the events, the list, and the year question when a file names no year. */
+  function applyCalendar() {
+    const files = calFiles.map(f => {
+      let parsed;
+      if (f.text === null) parsed = { error: "could not be read." };
+      else {
+        try { parsed = parseCalendarFile(f.name, f.text, calYear); }
+        catch (e) { parsed = { error: "could not be read." }; }
+      }
+      return { name: f.name, parsed, calName: cleanCalName(f.box ? f.box.value : f.title) };
+    });
+    const needYear = files.some(f => f.parsed && f.parsed.needsYear);
+    $("cal-year-box").classList.toggle("hide", !needYear);
+    if (needYear) {
+      calEvents = null;
+      $("cal-info").textContent = "A file has no year in it, so its dates cannot be worked out yet.";
+      showCalList([]);
+      $("cal-how-box").classList.add("hide");
+      countCal();
+      $("cal-year").focus({ preventScroll: true });
+      return;
     }
     const got = combineCalendar(files, Date.now());
     calEvents = got.events;
@@ -734,9 +924,46 @@ function combineCalendar(files, now) {
       line += " None of them are still to come, so there is nothing to send.";
     }
     $("cal-info").textContent = line;
+    showCalList(calEvents);
     $("cal-how-box").classList.toggle("hide", calEvents.length === 0);
     countCal();
+  }
+
+  $("cal-pick").addEventListener("click", () => $("cal-file").click());
+  $("cal-file").addEventListener("change", async () => {
+    const picked = [...$("cal-file").files];
+    $("cal-file").value = "";   // so picking the same files again is still a change
+    calEvents = null;
+    calYear = null;
+    calFiles = [];
+    $("cal-names").innerHTML = "";
+    $("cal-year-box").classList.add("hide");
+    showCalList([]);
+    countCal();
+    if (picked.length === 0) { $("cal-info").textContent = ""; $("cal-how-box").classList.add("hide"); return; }
+    $("cal-info").textContent = "Reading…";
+    for (const file of picked) {
+      let text = null;
+      try { text = await readFile(file); } catch (e) { text = null; }
+      let title = "";
+      try { const p = text === null ? null : parseCalendarFile(file.name, text, null); title = (p && p.title) || ""; } catch (e) { title = ""; }
+      calFiles.push({ name: file.name, text, title: title || file.name.replace(/\.[^.]+$/, ""), box: null });
+    }
+    renderCalNames();
+    applyCalendar();
   });
+  $("cal-year-ok").addEventListener("click", () => {
+    const v = $("cal-year").value.trim();
+    const y = +v;
+    if (!/^\d{4}$/.test(v) || y < 1900 || y > 2100) {
+      $("cal-year-err").textContent = "Type the first year of the school year, for example 2026 for 2026-2027.";
+      return;
+    }
+    $("cal-year-err").textContent = "";
+    calYear = y;
+    applyCalendar();
+  });
+  $("cal-year").addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); $("cal-year-ok").click(); } });
   $("cal-send").addEventListener("click", async () => {
     if (!calEvents || calEvents.length === 0 || !calHow) return;
     const parts = [];
@@ -746,6 +973,8 @@ function combineCalendar(files, now) {
       const merge = parts.length > 0 || calHow === "merge";
       parts.push({ json: buildCalendar(me.name, chunk, merge), events: chunk.length });
     }
+    calFiles.forEach(f => { if (f.box) me.calNames[f.name] = cleanCalName(f.box.value); });   // remembered for the next time this file is picked
+    save();
     await sendExtra(parts);
   });
   $("cal-clear").addEventListener("click", async () => {
@@ -782,6 +1011,7 @@ function combineCalendar(files, now) {
     const saved = load();
     if (saved) me = Object.assign(me, saved);
     if (!Array.isArray(me.names)) me.names = [];
+    if (!me.calNames || typeof me.calNames !== "object") me.calNames = {};
     if (me.name) me.names = addName(me.names, me.name);   // a phone set up before there was a list
     const fromLink = await takeLink(location.hash);
     if (me.name && me.phrase) {

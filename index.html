@@ -27,12 +27,12 @@
   h1 { font-size: 26px; line-height: 1.2; margin: 4px 0 18px; letter-spacing: -0.02em; }
   p.lede { color: var(--dim); margin: -10px 0 18px; font-size: 15px; }
   label { display: block; font-size: 14px; font-weight: 600; color: var(--dim); margin: 0 0 6px; }
-  textarea, input[type=text] {
+  textarea, input[type=text], input[type=datetime-local] {
     width: 100%; font: inherit; color: var(--ink); background: var(--panel);
     border: 1px solid var(--line); border-radius: 14px; padding: 14px; resize: none;
   }
   textarea { min-height: 120px; }
-  textarea:focus, input[type=text]:focus { outline: 2px solid var(--accent1); outline-offset: 1px; }
+  textarea:focus, input[type=text]:focus, input[type=datetime-local]:focus { outline: 2px solid var(--accent1); outline-offset: 1px; }
   .count { text-align: right; font-size: 13px; color: var(--dim); margin: 6px 2px 14px; }
   .count.full { color: var(--bad); }
   .row { display: flex; align-items: center; gap: 12px; margin: 0 0 18px; }
@@ -63,6 +63,14 @@
   button.narrow { width: auto; padding: 12px 18px; }
   .hide { display: none !important; }
   .err { color: var(--bad); font-size: 14px; margin: 6px 2px 0; min-height: 20px; }
+  #extra { margin-top: 26px; padding-top: 18px; border-top: 1px solid var(--line); }
+  #extra h2 { font-size: 20px; line-height: 1.2; margin: 0 0 8px; letter-spacing: -0.01em; }
+  #extra h2.next { margin-top: 30px; }
+  .note { font-size: 14px; color: var(--dim); margin: 0 2px 12px; }
+  .chips.later { margin-bottom: 18px; }
+  .pair { display: flex; gap: 10px; margin-top: 12px; }
+  .pair > button { flex: 1; }
+  .offscreen { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
 </style>
 </head>
 <body>
@@ -104,6 +112,50 @@
     <div style="height:18px"></div>
     <button id="go" disabled>Send</button>
     <div id="status" class="status"></div>
+
+    <section id="extra">
+      <h2>Message of the day</h2>
+      <p class="note">One short line at the top right of the TV's home screen, until it runs out or you clear it.</p>
+      <label for="motd-text">Line on the TV</label>
+      <input id="motd-text" type="text" maxlength="120" enterkeyhint="done" autocomplete="off"
+             autocapitalize="sentences" placeholder="Bins go out tonight">
+      <div id="motd-count" class="count">0 / 120</div>
+      <label>How long</label>
+      <div id="until" class="chips later">
+        <button type="button" class="chip on" data-when="today" aria-pressed="true">Today</button>
+        <button type="button" class="chip" data-when="week" aria-pressed="false">This week</button>
+        <button type="button" class="chip" data-when="keep" aria-pressed="false">Until I clear it</button>
+        <button type="button" class="chip" data-when="pick" aria-pressed="false">Pick a time</button>
+      </div>
+      <div id="motd-pick" class="hide">
+        <label for="motd-when">Ends at</label>
+        <input id="motd-when" type="datetime-local">
+        <div id="motd-when-err" class="err"></div>
+      </div>
+      <div class="pair">
+        <button id="motd-set" type="button" disabled>Set</button>
+        <button id="motd-clear" type="button" class="plain">Clear</button>
+      </div>
+
+      <h2 class="next">Calendar</h2>
+      <p class="note">Pick one or more calendar files: .ics, .csv, .md or .txt. They are read on this phone and never uploaded anywhere.</p>
+      <button id="cal-pick" type="button" class="plain">Choose files</button>
+      <input id="cal-file" type="file" multiple accept=".ics,.csv,.md,.txt" class="offscreen">
+      <div id="cal-info" class="note"></div>
+      <div id="cal-how-box" class="hide">
+        <label>What about what the TV already has?</label>
+        <div id="cal-how" class="chips later">
+          <button type="button" class="chip" data-how="replace" aria-pressed="false">Replace it</button>
+          <button type="button" class="chip" data-how="merge" aria-pressed="false">Merge with it</button>
+        </div>
+        <p class="note">Replace: the TV shows only these. Merge: they are added to the events it has now.</p>
+      </div>
+      <div class="pair">
+        <button id="cal-send" type="button" disabled>Send</button>
+        <button id="cal-clear" type="button" class="plain">Clear</button>
+      </div>
+    </section>
+
     <footer>
       <span>Family passphrase saved on this phone</span>
       <a href="#" id="change">Change</a>
@@ -213,6 +265,209 @@ function parseSetup(hash) {
   if (!p || !/^https?:\/\/[^\s/]+(\/\S*[^\s/])?$/.test(r)) return null;
   return { p, r };
 }
+
+// ---- the message of the day and the calendar (hearth: docs/MOTD-AND-CALENDAR.md) ----
+// Plain function declarations, so send/test.html can reach them. Reading a file is done elsewhere;
+// everything here works on text that is already in the page.
+const MAX_MOTD = 120, MAX_EVENTS = 10, MAX_CALENDAR = 50, MAX_EVENT_TITLE = 60, WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** When a message of the day runs out: midnight tonight (this phone's time), a week on, or 0 for "until cleared". */
+function motdUntil(choice, now) {
+  if (choice === "today") { const d = new Date(now); d.setHours(24, 0, 0, 0); return d.getTime(); }
+  if (choice === "week") return now + WEEK_MS;
+  return 0;
+}
+
+/** A message of the day as it is sent. Empty text means "take it down". */
+function buildMotd(from, text, until) {
+  const t = [...cleanText(text)].slice(0, MAX_MOTD).join("");
+  return JSON.stringify({ v: 1, id: newId(), t: Date.now(), kind: "motd", from: from, text: t, until: until });
+}
+
+/** The "Pick a time" choice: a datetime-local value ("2026-12-01T19:30") as ms since 1970, or null if it is not a real time. */
+function pickedUntil(value) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(value || "");
+  return m ? makeTime(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], false) : null;
+}
+
+/** The calendar as it is sent: events already worked out, so an empty list takes it down. merge adds "merge": true. */
+function buildCalendar(from, events, merge) {
+  const body = { v: 1, id: newId(), t: Date.now(), kind: "calendar", from: from, events: events };
+  if (merge) body.merge = true;
+  return JSON.stringify(body);
+}
+
+/**
+ * The events that have not passed, soonest first, exact repeats (same start and same title) dropped,
+ * titles cut to 60 characters. At most max of them (the next ten by default).
+ */
+function nextEvents(list, now, max = MAX_EVENTS) {
+  const seen = new Set();
+  return list
+    .filter(e => e.t >= now)
+    .map(e => ({ t: e.t, title: [...cleanText(e.title)].slice(0, MAX_EVENT_TITLE).join("") || "Untitled event" }))
+    .sort((a, b) => a.t - b.t)
+    .filter(e => {
+      const k = e.t + "\n" + e.title;
+      if (seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    })
+    .slice(0, max);
+}
+
+/** A local or UTC time as ms, or null when the numbers are not a real day. */
+function makeTime(y, mo, d, h, mi, utc) {
+  if (mo < 0 || mo > 11 || d < 1 || d > 31 || h > 23 || mi > 59) return null;
+  const ms = utc ? Date.UTC(y, mo, d, h, mi) : new Date(y, mo, d, h, mi).getTime();
+  const back = new Date(ms);
+  return (utc ? back.getUTCDate() : back.getDate()) === d ? ms : null;
+}
+
+/** An .ics DTSTART value: 20261201T193000Z (UTC), 20261201T193000 (own time), 20261201 (that day, 00:00). */
+function icsTime(v) {
+  const m = /^(\d{4})(\d{2})(\d{2})(?:T(\d{2})(\d{2})(?:\d{2})?(Z)?)?$/.exec(v.trim());
+  if (!m) return null;
+  return makeTime(+m[1], +m[2] - 1, +m[3], +(m[4] || 0), +(m[5] || 0), !!m[6]);
+}
+
+/** .ics: folded lines are joined back first, then each VEVENT's DTSTART and SUMMARY are read. */
+function parseIcs(text) {
+  const lines = [];
+  text.replace(/^﻿/, "").split(/\r?\n/).forEach(raw => {
+    if (/^[ \t]/.test(raw) && lines.length) lines[lines.length - 1] += raw.slice(1);
+    else lines.push(raw);
+  });
+  const events = [];
+  let unreadable = 0, ev = null;
+  lines.forEach(line => {
+    const colon = line.indexOf(":");
+    if (colon < 0) return;
+    const name = line.slice(0, colon).split(";")[0].toUpperCase();
+    const value = line.slice(colon + 1);
+    if (name === "BEGIN" && value.trim().toUpperCase() === "VEVENT") { ev = { start: null, title: "" }; return; }
+    if (!ev) return;
+    if (name === "END" && value.trim().toUpperCase() === "VEVENT") {
+      const t = icsTime(ev.start || "");
+      if (t === null) unreadable++; else events.push({ t, title: ev.title });
+      ev = null;
+    } else if (name === "DTSTART") ev.start = value;
+    else if (name === "SUMMARY") ev.title = value.replace(/\\(.)/g, (m, c) => (c === "n" || c === "N") ? " " : c);
+  });
+  if (ev) unreadable++;   // a VEVENT that never ends
+  return { events, unreadable };
+}
+
+/** CSV rows: a quoted field may hold commas and line breaks, and two quotes in a row are one quote. */
+function csvRows(text) {
+  const rows = [];
+  let row = [], field = "", quoted = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quoted) {
+      if (c !== '"') field += c;
+      else if (text[i + 1] === '"') { field += '"'; i++; }
+      else quoted = false;
+    } else if (c === '"') quoted = true;
+    else if (c === ",") { row.push(field); field = ""; }
+    else if (c === "\n") { row.push(field); rows.push(row); row = []; field = ""; }
+    else if (c !== "\r") field += c;
+  }
+  row.push(field);
+  rows.push(row);
+  return rows.filter(r => r.some(f => f.trim() !== ""));
+}
+
+/** One CSV date and optional time: 2026-12-01 or 12/1/2026 (a first number over 12 is a day), 7:30 PM or 19:30. */
+function csvWhen(dateText, timeText) {
+  const d = dateText.trim();
+  let y, mo, day, m;
+  if ((m = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(d))) { y = +m[1]; mo = +m[2] - 1; day = +m[3]; }
+  else if ((m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(d))) {
+    const a = +m[1], b = +m[2];
+    if (a > 12) { day = a; mo = b - 1; } else { mo = a - 1; day = b; }
+    y = +m[3];
+  } else return null;
+  let h = 0, mi = 0;
+  const tt = timeText.trim();
+  if (tt) {
+    const tm = /^(\d{1,2}):(\d{2})(?::\d{2})?\s*([AaPp][Mm])?$/.exec(tt);
+    if (!tm) return null;
+    h = +tm[1]; mi = +tm[2];
+    if (tm[3]) {
+      if (h < 1 || h > 12) return null;
+      h = h % 12 + (tm[3].toUpperCase() === "PM" ? 12 : 0);
+    }
+  }
+  return makeTime(y, mo, day, h, mi, false);
+}
+
+/** .csv: the header names the columns (Google Calendar's names or plain ones), in any order. */
+function parseCsv(text) {
+  const rows = csvRows(text.replace(/^﻿/, ""));
+  if (rows.length === 0) return { events: [], unreadable: 0, error: "This file is empty." };
+  const head = rows[0].map(h => h.trim().toLowerCase());
+  const col = names => { for (const n of names) { const i = head.indexOf(n); if (i >= 0) return i; } return -1; };
+  const cTitle = col(["subject", "title", "event"]);
+  const cDate = col(["start date", "date"]);
+  const cTime = col(["start time", "time"]);
+  if (cTitle < 0 || cDate < 0) {
+    return { events: [], unreadable: 0, error: "This file needs a title column (Subject, Title or Event) and a date column (Start Date or Date)." };
+  }
+  const events = [];
+  let unreadable = 0;
+  rows.slice(1).forEach(r => {
+    const t = csvWhen(r[cDate] || "", cTime >= 0 ? (r[cTime] || "") : "");
+    if (t === null) unreadable++;
+    else events.push({ t, title: (r[cTitle] || "").trim() });
+  });
+  return { events, unreadable };
+}
+
+/** .md / .txt: one event a line, "YYYY-MM-DD HH:MM Title" or "YYYY-MM-DD Title"; blanks, # headings and bullets are skipped. */
+function parseMarkdown(text) {
+  const events = [];
+  let unreadable = 0;
+  text.replace(/^﻿/, "").split(/\r?\n/).forEach(raw => {
+    const line = raw.trim();
+    if (!line || line.startsWith("#")) return;
+    const m = /^(\d{4})-(\d{2})-(\d{2})(?:\s+(\d{1,2}):(\d{2}))?\s+(.+)$/.exec(line.replace(/^[-*]\s+/, ""));
+    const t = m ? makeTime(+m[1], +m[2] - 1, +m[3], +(m[4] || 0), +(m[5] || 0), false) : null;
+    if (t === null) unreadable++;
+    else events.push({ t, title: m[6].trim() });
+  });
+  return { events, unreadable };
+}
+
+/** Picks the reader by the file name's ending. null for a file this page does not read. */
+function parseCalendarFile(name, text) {
+  const ext = (name.split(".").pop() || "").toLowerCase();
+  if (ext === "ics") return parseIcs(text);
+  if (ext === "csv") return parseCsv(text);
+  if (ext === "md" || ext === "txt") return parseMarkdown(text);
+  return null;
+}
+
+/**
+ * Several files read as one calendar. files is [{name, parsed}] where parsed is what parseCalendarFile
+ * gave (null for a type this page does not read, {error} for one it could not read). Returns the totals
+ * (found, unreadable), one problem line per file that failed, and the events to send: the next 50 that
+ * have not passed, with repeats across the files dropped.
+ */
+function combineCalendar(files, now) {
+  let found = 0, unreadable = 0, all = [];
+  const problems = [];
+  files.forEach(f => {
+    if (f.parsed === null) problems.push(f.name + ": not a .ics, .csv, .md or .txt file.");
+    else if (f.parsed.error) problems.push(f.name + ": " + f.parsed.error);
+    else {
+      found += f.parsed.events.length;
+      unreadable += f.parsed.unreadable;
+      all = all.concat(f.parsed.events);
+    }
+  });
+  return { found, unreadable, problems, events: nextEvents(all, now, MAX_CALENDAR) };
+}
 </script>
 
 <script>
@@ -301,6 +556,12 @@ function parseSetup(hash) {
     key = f.key;
   }
 
+  // the one POST to the family mailbox, shared by every kind of send
+  async function post(payload) {
+    const r = await fetch(me.relay + "/" + topic, { method: "POST", body: payload, headers: { "Content-Type": "text/plain" } });
+    if (!r.ok) throw new Error("the mailbox answered " + r.status);
+  }
+
   async function send() {
     const text = cleanText($("text").value);
     if (!text || sending) return;
@@ -308,9 +569,7 @@ function parseSetup(hash) {
     countAndButton();
     status("Sending…");
     try {
-      const payload = await seal(buildMessage(me.name, text, $("important").checked), key);
-      const r = await fetch(me.relay + "/" + topic, { method: "POST", body: payload, headers: { "Content-Type": "text/plain" } });
-      if (!r.ok) throw new Error("the mailbox answered " + r.status);
+      await post(await seal(buildMessage(me.name, text, $("important").checked), key));
       $("text").value = "";
       $("important").checked = false;
       // it went to the mailbox; whether the TV showed it is something only the TV knows
@@ -346,6 +605,153 @@ function parseSetup(hash) {
   });
   $("phrase").addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); $("save").click(); } });
   $("name").addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); $("phrase").focus(); } });
+
+  // ---- the message of the day and the calendar: the same mailbox, sealing and status line as a message ----
+  let motdWhen = "today", calEvents = null, calHow = null, sendingExtra = false;
+
+  function countMotd() {
+    const n = [...$("motd-text").value].length;
+    $("motd-count").textContent = n + " / " + MAX_MOTD;
+    $("motd-count").classList.toggle("full", n >= MAX_MOTD);
+    $("motd-set").disabled = sendingExtra || cleanText($("motd-text").value).length === 0;
+    $("motd-clear").disabled = sendingExtra;
+  }
+
+  function countCal() {
+    $("cal-send").disabled = sendingExtra || !calEvents || calEvents.length === 0 || !calHow;
+    $("cal-clear").disabled = sendingExtra;
+  }
+
+  /**
+   * Sends one or more parts, one after another, each {json, events}. The status line says how many
+   * events went, so a failure part-way is never a silent partial calendar. Returns true if all went.
+   */
+  async function sendExtra(parts) {
+    sendingExtra = true;
+    countMotd();
+    countCal();
+    const total = parts.reduce((n, p) => n + p.events, 0);
+    let sent = 0, ok = false;
+    try {
+      for (let i = 0; i < parts.length; i++) {
+        if (parts.length > 1) status("Sending " + (i + 1) + " of " + parts.length + "…");
+        else status("Sending…");
+        await post(await seal(parts[i].json, key));
+        sent += parts[i].events;
+      }
+      ok = true;
+      status(total ? "Sent " + plural(total, "event") + " ✓" : "Sent ✓", "ok");
+    } catch (e) {
+      status(sent
+        ? "Only " + sent + " of " + plural(total, "event") + " reached the mailbox. Check your connection and send again."
+        : "Could not reach the mailbox. Check your connection and try again.", "bad");
+    }
+    sendingExtra = false;
+    countMotd();
+    countCal();
+    $("status").scrollIntoView({ block: "nearest" });   // the status line sits above this section
+    return ok;
+  }
+
+  function chooseWhen(which) {
+    motdWhen = which;
+    $("motd-pick").classList.toggle("hide", which !== "pick");
+    document.querySelectorAll("#until .chip").forEach(b => {
+      const on = b.dataset.when === which;
+      b.classList.toggle("on", on);
+      b.setAttribute("aria-pressed", String(on));
+    });
+  }
+  document.querySelectorAll("#until .chip").forEach(b => b.addEventListener("click", () => chooseWhen(b.dataset.when)));
+
+  function chooseHow(which) {
+    calHow = which;
+    document.querySelectorAll("#cal-how .chip").forEach(b => {
+      const on = b.dataset.how === which;
+      b.classList.toggle("on", on);
+      b.setAttribute("aria-pressed", String(on));
+    });
+    countCal();
+  }
+  document.querySelectorAll("#cal-how .chip").forEach(b => b.addEventListener("click", () => chooseHow(b.dataset.how)));
+
+  $("motd-text").addEventListener("input", countMotd);
+  $("motd-when").addEventListener("input", () => { $("motd-when-err").textContent = ""; });
+  $("motd-set").addEventListener("click", async () => {
+    const text = cleanText($("motd-text").value);
+    if (!text) return;
+    const until = motdWhen === "pick" ? pickedUntil($("motd-when").value) : motdUntil(motdWhen, Date.now());
+    if (until === null) { $("motd-when-err").textContent = "Pick a date and time."; return; }
+    if (until !== 0 && until <= Date.now()) { $("motd-when-err").textContent = "That time has already passed. Pick a later one."; return; }
+    $("motd-when-err").textContent = "";
+    if (await sendExtra([{ json: buildMotd(me.name, text, until), events: 0 }])) {
+      $("motd-text").value = "";
+      countMotd();
+    }
+  });
+  $("motd-clear").addEventListener("click", async () => {
+    if (!confirm("Take the message of the day off the TV? It will stop showing straight away.")) return;
+    await sendExtra([{ json: buildMotd(me.name, "", 0), events: 0 }]);
+  });
+
+  function readFile(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();   // read here in the browser; nothing is uploaded
+      reader.onload = () => resolve(String(reader.result));
+      reader.onerror = () => reject(reader.error);
+      reader.readAsText(file);
+    });
+  }
+
+  /** "1 event", "3 events": the word after the number, with an s unless it is one. */
+  function plural(n, word) { return n + " " + word + (n === 1 ? "" : "s"); }
+
+  $("cal-pick").addEventListener("click", () => $("cal-file").click());
+  $("cal-file").addEventListener("change", async () => {
+    const picked = [...$("cal-file").files];
+    $("cal-file").value = "";   // so picking the same files again is still a change
+    calEvents = null;
+    countCal();
+    if (picked.length === 0) { $("cal-info").textContent = ""; $("cal-how-box").classList.add("hide"); return; }
+    $("cal-info").textContent = "Reading…";
+    const files = [];
+    for (const file of picked) {
+      let parsed = null;
+      try { parsed = parseCalendarFile(file.name, await readFile(file)); }
+      catch (e) { parsed = { error: "could not be read." }; }
+      files.push({ name: file.name, parsed });
+    }
+    const got = combineCalendar(files, Date.now());
+    calEvents = got.events;
+    let line = "Found " + plural(got.found, "event") + " in " + plural(files.length, "file") + ".";
+    if (got.unreadable) line += " " + got.unreadable + " could not be understood.";
+    got.problems.forEach(p => { line += " " + p; });
+    if (calEvents.length) {
+      line += " Will send " + calEvents.length + ": the next ones that have not passed" +
+        (calEvents.length === MAX_CALENDAR ? " (the TV keeps at most " + MAX_CALENDAR + ")" : "") + ".";
+      if (files.length > 1) line += " Repeats across the files are sent once.";
+    } else {
+      line += " None of them are still to come, so there is nothing to send.";
+    }
+    $("cal-info").textContent = line;
+    $("cal-how-box").classList.toggle("hide", calEvents.length === 0);
+    countCal();
+  });
+  $("cal-send").addEventListener("click", async () => {
+    if (!calEvents || calEvents.length === 0 || !calHow) return;
+    const parts = [];
+    for (let i = 0; i < calEvents.length; i += MAX_EVENTS) {
+      const chunk = calEvents.slice(i, i + MAX_EVENTS);
+      // the first part carries the household's choice; every part after it must merge, or it would wipe the one before
+      const merge = parts.length > 0 || calHow === "merge";
+      parts.push({ json: buildCalendar(me.name, chunk, merge), events: chunk.length });
+    }
+    await sendExtra(parts);
+  });
+  $("cal-clear").addEventListener("click", async () => {
+    if (!confirm("Take the calendar off the TV? The TV will show no events until you send a new one.")) return;
+    await sendExtra([{ json: buildCalendar(me.name, []), events: 0 }]);
+  });
 
   // A setup link: the passphrase comes in, then the address bar is cleaned so it is not shared on.
   async function takeLink(hash) {

@@ -686,10 +686,29 @@ function combineCalendar(files, now) {
   }
 
   // the one POST to the family mailbox, shared by every kind of send
+  // It tries twice, a moment apart, and the error says why it failed (the relay's own words when it
+  // answered, the browser's when it could not get there), so a phone away from home can be told
+  // what is in the way instead of only "could not reach".
   async function post(payload) {
-    const r = await fetch(me.relay + "/" + topic, { method: "POST", body: payload, headers: { "Content-Type": "text/plain" } });
-    if (!r.ok) throw new Error("the mailbox answered " + r.status);
+    let why = "";
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (attempt) await new Promise(r => setTimeout(r, 1500));
+      let r;
+      try {
+        r = await fetch(me.relay + "/" + topic, { method: "POST", body: payload, headers: { "Content-Type": "text/plain" }, cache: "no-store" });
+      } catch (e) {
+        why = "no answer: " + ((e && e.message) || "network error");
+        continue;
+      }
+      if (r.ok) return;
+      let said = "";
+      try { said = (JSON.parse(await r.text()).error || "").slice(0, 80); } catch (e) {}
+      why = "the mailbox answered " + r.status + (said ? " — " + said : "");
+      if (r.status !== 429 && r.status < 500) break;   // a refusal that a retry will not change
+    }
+    throw new Error(why);
   }
+  const whyNot = e => " (" + ((e && e.message) || "unknown") + ")";
 
   async function send() {
     const text = cleanText($("text").value);
@@ -704,7 +723,7 @@ function combineCalendar(files, now) {
       // it went to the mailbox; whether the TV showed it is something only the TV knows
       status("Sent ✓", "ok");
     } catch (e) {
-      status("Could not reach the mailbox. Check your connection and try again.", "bad");
+      status("Could not reach the mailbox" + whyNot(e) + ". Check your connection and try again.", "bad");
     }
     sending = false;
     countAndButton();
@@ -773,7 +792,7 @@ function combineCalendar(files, now) {
     } catch (e) {
       status(sent
         ? "Only " + sent + " of " + plural(total, "event") + " reached the mailbox. Check your connection and send again."
-        : "Could not reach the mailbox. Check your connection and try again.", "bad");
+        : "Could not reach the mailbox" + whyNot(e) + ". Check your connection and try again.", "bad");
     }
     sendingExtra = false;
     countMotd();

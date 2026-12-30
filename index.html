@@ -186,9 +186,9 @@
 // The family passphrase, the mailbox it leads to, and the sealed message: exactly what the TV app
 // does (Passphrase.kt, Crypto.kt, Wire.kt). testdata/vector.json is the example both must open.
 const RELAY_DEFAULT = "https://ntfy.sh";
-// Since 16 Dec 2026 ntfy.sh refuses messages published straight from web pages, so the page hands
-// the sealed message to the family's own Google Apps Script (tools/apps-script/relay.gs), which
-// publishes it from Google's servers. Empty: publish to the relay directly, as before.
+// The family's own Google Apps Script mailbox (tools/apps-script/relay.gs): every sealed message
+// goes there and the TV collects it. (ntfy.sh, used before, has refused messages from web pages
+// since 16 Dec 2026; RELAY_DEFAULT stays only so older setup links, which name it, still read.)
 const SEND_VIA = "https://script.google.com/macros/s/AKfycbwoL3Bg_agD3TzUo84KktgzRoyPKBy-w3G21lrR25Vc_JlqEAMtR6QxoR5ANM7MTzyqCg/exec";
 const MAX_TEXT = 200, PHRASE_MIN = 12, PHRASE_MAX = 100;
 const enc = new TextEncoder(), dec = new TextDecoder();
@@ -698,24 +698,20 @@ function combineCalendar(files, now) {
     for (let attempt = 0; attempt < 2; attempt++) {
       if (attempt) await new Promise(r => setTimeout(r, 1500));
       let r;
-      const via = SEND_VIA && me.relay === RELAY_DEFAULT;
       try {
-        r = via
-          ? await fetch(SEND_VIA, { method: "POST", body: JSON.stringify({ t: topic, m: payload }), headers: { "Content-Type": "text/plain" }, cache: "no-store" })
-          : await fetch(me.relay + "/" + topic, { method: "POST", body: payload, headers: { "Content-Type": "text/plain" }, cache: "no-store" });
+        r = await fetch(SEND_VIA, { method: "POST", body: JSON.stringify({ t: topic, m: payload }), headers: { "Content-Type": "text/plain" }, cache: "no-store" });
       } catch (e) {
         why = "no answer: " + ((e && e.message) || "network error");
         continue;
       }
-      if (via && r.ok) {
+      if (r.ok) {
         let a = null;
         try { a = JSON.parse(await r.text()); } catch (e) {}
         if (a && a.ok) return;
-        why = "the relay said: " + ((a && a.error) || "no answer it could read");
-        if (a && /answered 5|too many/.test(a.error || "")) continue;
+        why = "the mailbox said: " + ((a && a.error) || "no answer it could read");
+        if (a && /busy|mailbox error/.test(a.error || "")) continue;   // worth one more try
         break;
       }
-      if (r.ok) return;
       let said = "";
       try { said = (JSON.parse(await r.text()).error || "").slice(0, 80); } catch (e) {}
       why = "the mailbox answered " + r.status + (said ? " — " + said : "");
